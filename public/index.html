@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autonomous Underwater Marine Doctor — Command Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar Navigation -->
+    <aside class="sidebar" id="sidebar" aria-label="Primary Navigation">
+      <div class="sidebar-brand">
+        <div class="brand-row">
+          <div class="brand-pulse" id="connectionPulse" title="Live SSE Telemetry"></div>
+          <span class="sidebar-title">MARINE DOCTOR</span>
+        </div>
+        <p class="sidebar-sub">Autonomous Underwater AI</p>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebarNav">
+        <button class="nav-item active" data-view="dashboard">
+          <span class="nav-icon" aria-hidden="true">&#9635;</span>
+          <span>Dashboard</span>
+        </button>
+        <button class="nav-item" data-view="species">
+          <span class="nav-icon" aria-hidden="true">&#128032;</span>
+          <span>Marine Species</span>
+        </button>
+        <button class="nav-item" data-view="fish-health">
+          <span class="nav-icon" aria-hidden="true">&#10010;</span>
+          <span>Fish Health Detection</span>
+        </button>
+        <button class="nav-item" data-view="plastic">
+          <span class="nav-icon" aria-hidden="true">&#9851;</span>
+          <span>Plastic Detection</span>
+        </button>
+        <button class="nav-item" data-view="coral">
+          <span class="nav-icon" aria-hidden="true">&#10047;</span>
+          <span>Coral Health Monitoring</span>
+        </button>
+        <button class="nav-item" data-view="water-quality">
+          <span class="nav-icon" aria-hidden="true">&#128167;</span>
+          <span>Water Quality</span>
+        </button>
+        <button class="nav-item" data-view="alerts">
+          <span class="nav-icon" aria-hidden="true">&#9888;</span>
+          <span>Alerts &amp; Notifications</span>
+          <span class="nav-badge" id="sidebarAlertBadge">0</span>
+        </button>
+        <button class="nav-item" data-view="reports">
+          <span class="nav-icon" aria-hidden="true">&#128196;</span>
+          <span>Reports</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="auv-mini-status">
+          <span class="muted">AUV Status</span>
+          <strong id="sidebarAuvStatus">AUTONOMOUS</strong>
+        </div>
+        <div class="auv-mini-status">
+          <span class="muted">Active Zone</span>
+          <strong id="sidebarZone">--</strong>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="btn btn-secondary mobile-menu-btn" id="btnToggleSidebar" aria-label="Toggle Menu">&#9776;</button>
+          <div>
+            <h1 id="pageTitle">Autonomous Underwater Marine Doctor</h1>
+            <p class="subtitle" id="pageSubtitle">AI-Powered Underwater Robotics, Water Quality, Coral &amp; Marine Health Monitor</p>
+          </div>
+        </div>
+
+        <div class="controls-bar">
+          <label class="control-group">
+            <span>Environment Scenario</span>
+            <select id="scenarioSelect" aria-label="Environment Scenario"></select>
+          </label>
+
+          <div class="btn-group">
+            <button id="btnPauseResume" class="btn btn-secondary">Pause Patrol</button>
+            <button id="btnReturnHome" class="btn btn-secondary">Return to Hub</button>
+            <button id="btnReset" class="btn btn-ghost">Reset</button>
+            <button id="btnExportMd" class="btn btn-primary">Export Report (.md)</button>
+            <button id="btnExportJson" class="btn btn-secondary">JSON</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="dashboard">
+        <!-- VIEW 1: DASHBOARD -->
+        <section class="view-section active" id="view-dashboard">
+          <div class="kpi-strip">
+            <article class="kpi-card">
+              <span class="kpi-label">Marine Ecosystem Health</span>
+              <div class="kpi-value-row">
+                <strong id="kpiEcoHealth">--</strong>
+                <span class="badge" id="kpiRiskBadge">--</span>
+              </div>
+              <span class="kpi-sub">Multimodal AI Score (0–100)</span>
+            </article>
+
+            <article class="kpi-card">
+              <span class="kpi-label">Water Quality Index (WQI)</span>
+              <div class="kpi-value-row">
+                <strong id="kpiWqi">--</strong>
+                <span class="badge" id="kpiWaterStatus">--</span>
+              </div>
+              <span class="kpi-sub">Temp, pH, Turbidity &amp; DO</span>
+            </article>
+
+            <article class="kpi-card">
+              <span class="kpi-label">Visual Ecology Score</span>
+              <div class="kpi-value-row">
+                <strong id="kpiVisualScore">--</strong>
+                <span class="kpi-unit">/ 100</span>
+              </div>
+              <span class="kpi-sub" id="kpiVisionTotals">0 frames analyzed</span>
+            </article>
+
+            <article class="kpi-card">
+              <span class="kpi-label">Active Alerts</span>
+              <div class="kpi-value-row">
+                <strong id="kpiActiveAlerts">0</strong>
+                <span class="badge" id="kpiCriticalAlerts">0 critical</span>
+              </div>
+              <span class="kpi-sub">Early Warning Engine</span>
+            </article>
+
+            <article class="kpi-card">
+              <span class="kpi-label">AUV Patrol &amp; Power</span>
+              <div class="kpi-value-row">
+                <strong id="kpiBattery">--%</strong>
+                <span class="badge badge-info" id="kpiAuvMode">AUTONOMOUS</span>
+              </div>
+              <span class="kpi-sub" id="kpiAuvMeta">0 m patrolled · 0 m depth</span>
+            </article>
+          </div>
+
+          <div class="grid-two-wide">
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Live Underwater Camera &amp; AI Vision Feed</h2>
+                  <p class="panel-sub" id="camZoneLabel">Zone: -- · Frame #0</p>
+                </div>
+                <button id="btnCaptureToLab" class="btn btn-small btn-secondary">Analyze Frame in Vision Lab</button>
+              </div>
+              <div class="canvas-wrap">
+                <canvas id="underwaterCanvas" width="760" height="400"></canvas>
+              </div>
+              <div class="vision-legend">
+                <span class="legend-item"><i class="dot dot-healthy"></i>Healthy Organism / Coral</span>
+                <span class="legend-item"><i class="dot dot-warning"></i>Warning (Bleaching / Plastic / Lesion)</span>
+                <span class="legend-item"><i class="dot dot-critical"></i>Critical Threat</span>
+              </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Autonomous Navigation &amp; Sonar Map</h2>
+                  <p class="panel-sub" id="navStatusLabel">Click any zone node to dispatch AUV</p>
+                </div>
+                <span class="badge badge-info" id="avoidanceBadge">Sonar Clear</span>
+              </div>
+              <div class="canvas-wrap">
+                <canvas id="radarCanvas" width="440" height="360"></canvas>
+              </div>
+              <div class="nav-metrics">
+                <div><span>Heading</span><strong id="navHeading">--°</strong></div>
+                <div><span>Speed</span><strong id="navSpeed">-- kn</strong></div>
+                <div><span>Depth</span><strong id="navDepth">-- m</strong></div>
+                <div><span>Avoided</span><strong id="navAvoided">0</strong></div>
+              </div>
+            </article>
+          </div>
+
+          <div class="grid-two">
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Water Quality Telemetry Snapshot</h2>
+                  <p class="panel-sub">Real-time physicochemical readings &amp; trend sparklines</p>
+                </div>
+              </div>
+              <div class="sensor-grid" id="sensorGrid"></div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Multimodal AI Analysis &amp; Ecological Metrics</h2>
+                  <p class="panel-sub">Sensor + Vision fusion for early marine risk diagnosis</p>
+                </div>
+              </div>
+
+              <div class="ai-stats-row">
+                <div class="mini-stat">
+                  <span>Disease Prevalence</span>
+                  <strong id="statDiseasePct">0%</strong>
+                </div>
+                <div class="mini-stat">
+                  <span>Coral Stress Rate</span>
+                  <strong id="statCoralPct">0%</strong>
+                </div>
+                <div class="mini-stat">
+                  <span>Pollution Density</span>
+                  <strong id="statPollutionPct">0%</strong>
+                </div>
+              </div>
+
+              <h3 class="section-label">AI Root-Cause Correlations</h3>
+              <ul class="correlation-list" id="correlationList"></ul>
+
+              <h3 class="section-label">Recent Vision Detections</h3>
+              <div class="incident-table-wrap">
+                <table class="incident-table">
+                  <thead>
+                    <tr>
+                      <th>Zone</th>
+                      <th>Category</th>
+                      <th>Detection</th>
+                      <th>Conf.</th>
+                    </tr>
+                  </thead>
+                  <tbody id="incidentTableBody"></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW 2: MARINE SPECIES -->
+        <section class="view-section" id="view-species">
+          <div class="kpi-strip" id="speciesKpiStrip"></div>
+          <div class="grid-two">
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Observed Marine Species Catalog</h2>
+                  <p class="panel-sub">Biodiversity count and health distribution across monitored habitats</p>
+                </div>
+              </div>
+              <div class="incident-table-wrap tall">
+                <table class="incident-table">
+                  <thead>
+                    <tr>
+                      <th>Species</th>
+                      <th>Total Observed</th>
+                      <th>Healthy</th>
+                      <th>Abnormal</th>
+                      <th>Latest Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="speciesCatalogBody"></tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Habitat Zone Biodiversity</h2>
+                  <p class="panel-sub">Species sightings grouped by autonomous patrol zone</p>
+                </div>
+              </div>
+              <div id="speciesZoneCards" class="zone-cards-grid"></div>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW 3: FISH HEALTH DETECTION -->
+        <section class="view-section" id="view-fish-health">
+          <div class="kpi-strip" id="fishHealthKpiStrip"></div>
+          <div class="grid-two">
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Aquatic Organism Disease &amp; Abnormality Log</h2>
+                  <p class="panel-sub">AI detections for Fin Rot, Marine Ich, Lesions, Parasites &amp; Hypoxic Stress</p>
+                </div>
+              </div>
+              <div id="fishConditionSummary" class="condition-pills"></div>
+              <div class="incident-table-wrap tall">
+                <table class="incident-table">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Zone</th>
+                      <th>Species</th>
+                      <th>Condition</th>
+                      <th>Severity</th>
+                      <th>Conf.</th>
+                    </tr>
+                  </thead>
+                  <tbody id="fishHealthBody"></tbody>
+                </table>
+              </div>
+            </article>
+
+            <div id="fishLabSlot"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: PLASTIC DETECTION -->
+        <section class="view-section" id="view-plastic">
+          <div class="kpi-strip" id="plasticKpiStrip"></div>
+          <div class="grid-two">
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Underwater Plastic &amp; Debris Detections</h2>
+                  <p class="panel-sub">Automated tracking of bottles, plastic films, ghost nets &amp; polymer debris</p>
+                </div>
+              </div>
+              <div id="plasticTypeSummary" class="condition-pills"></div>
+              <div class="incident-table-wrap tall">
+                <table class="incident-table">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Zone</th>
+                      <th>Debris Type</th>
+                      <th>Severity</th>
+                      <th>Conf.</th>
+                    </tr>
+                  </thead>
+                  <tbody id="plasticBody"></tbody>
+                </table>
+              </div>
+            </article>
+
+            <div id="plasticLabSlot"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: CORAL HEALTH MONITORING -->
+        <section class="view-section" id="view-coral">
+          <div class="kpi-strip" id="coralKpiStrip"></div>
+          <div class="grid-two">
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Coral Reef Bleaching &amp; Structural Damage Log</h2>
+                  <p class="panel-sub">Thermal stress, discoloration, structural breakage &amp; algal overgrowth tracking</p>
+                </div>
+              </div>
+              <div id="coralConditionSummary" class="condition-pills"></div>
+              <div class="incident-table-wrap tall">
+                <table class="incident-table">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Zone</th>
+                      <th>Coral Colony</th>
+                      <th>Condition</th>
+                      <th>Severity</th>
+                      <th>Conf.</th>
+                    </tr>
+                  </thead>
+                  <tbody id="coralBody"></tbody>
+                </table>
+              </div>
+            </article>
+
+            <div id="coralLabSlot"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 6: WATER QUALITY -->
+        <section class="view-section" id="view-water-quality">
+          <div class="kpi-strip" id="waterQualityKpiStrip"></div>
+          <div class="grid-two">
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Detailed Physicochemical Sensor Charts</h2>
+                  <p class="panel-sub">Temperature, pH, Turbidity &amp; Dissolved Oxygen against safe baselines</p>
+                </div>
+              </div>
+              <div class="sensor-grid" id="waterQualityDetailGrid"></div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Water Quality Sampling History</h2>
+                  <p class="panel-sub">Latest timestamped sensor telemetry log</p>
+                </div>
+              </div>
+              <div class="incident-table-wrap tall">
+                <table class="incident-table">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Temp (°C)</th>
+                      <th>pH</th>
+                      <th>Turbidity</th>
+                      <th>DO (mg/L)</th>
+                      <th>WQI</th>
+                    </tr>
+                  </thead>
+                  <tbody id="waterHistoryBody"></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW 7: ALERTS & NOTIFICATIONS -->
+        <section class="view-section" id="view-alerts">
+          <article class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Alerts &amp; Conservation Notifications</h2>
+                <p class="panel-sub">Automated early-warning alerts with recommended remediation actions</p>
+              </div>
+              <div class="btn-group">
+                <div class="filter-pills" id="alertFilterPills">
+                  <button class="btn btn-small btn-primary" data-filter="all">All</button>
+                  <button class="btn btn-small btn-secondary" data-filter="active">Active</button>
+                  <button class="btn btn-small btn-secondary" data-filter="critical">Critical</button>
+                </div>
+                <button id="btnAckAll" class="btn btn-small btn-secondary">Acknowledge All</button>
+              </div>
+            </div>
+            <div class="alerts-list tall-alerts" id="alertsList"></div>
+          </article>
+        </section>
+
+        <!-- VIEW 8: REPORTS -->
+        <section class="view-section" id="view-reports">
+          <article class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Marine Conservation Assessment Reports</h2>
+                <p class="panel-sub">Live ecological report compiled from patrol telemetry, water sensors, and AI detections</p>
+              </div>
+              <div class="btn-group">
+                <button id="btnReportRefresh" class="btn btn-small btn-secondary">Refresh Preview</button>
+                <button id="btnReportMd" class="btn btn-small btn-primary">Download Markdown (.md)</button>
+                <button id="btnReportJson" class="btn btn-small btn-secondary">Download JSON (.json)</button>
+              </div>
+            </div>
+            <div id="reportPreview" class="report-preview"></div>
+          </article>
+        </section>
+
+        <!-- Shared Vision Lab Panel (dynamically mounted into active diagnostic view) -->
+        <div id="visionLabHolder" style="display: none;">
+          <article class="panel" id="visionLabPanel">
+            <div class="panel-header">
+              <div>
+                <h2>Computer Vision Image Diagnostic Lab</h2>
+                <p class="panel-sub">Upload an underwater photo or run sample scans for pixel-level CV analysis</p>
+              </div>
+            </div>
+
+            <div class="lab-controls">
+              <label class="file-btn">
+                Upload Underwater Image
+                <input type="file" id="imageUploadInput" accept="image/*" hidden />
+              </label>
+              <button class="btn btn-small btn-secondary" data-sample="disease">Sample: Fish Lesion</button>
+              <button class="btn btn-small btn-secondary" data-sample="plastic">Sample: Plastic Waste</button>
+              <button class="btn btn-small btn-secondary" data-sample="bleaching">Sample: Coral Bleaching</button>
+            </div>
+
+            <div class="lab-workspace">
+              <div class="lab-preview-wrap">
+                <canvas id="labCanvas" width="320" height="220"></canvas>
+              </div>
+              <div class="lab-results" id="labResults">
+                <p class="muted">Upload an underwater image, capture the live AUV feed, or select a sample scenario to run pixel-level CV diagnostics.</p>
+              </div>
+            </div>
+          </article>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

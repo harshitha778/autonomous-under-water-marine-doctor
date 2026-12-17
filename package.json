@@ -1,0 +1,20 @@
+{
+  "name": "autonomous-underwater-marine-doctor",
+  "version": "1.0.0",
+  "description": "AI-powered Autonomous Underwater Marine Doctor for marine health monitoring, coral reef assessment, pollution detection, water quality telemetry, and conservation.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "keywords": [
+    "autonomous-underwater-vehicle",
+    "marine-conservation",
+    "water-quality",
+    "computer-vision",
+    "coral-reef-monitoring",
+    "ai-analytics"
+  ],
+  "license": "MIT"
+}
