@@ -52,6 +52,10 @@
           <span class="nav-icon" aria-hidden="true">&#128196;</span>
           <span>Reports</span>
         </button>
+        <button class="nav-item" data-view="database">
+          <span class="nav-icon" aria-hidden="true">&#128452;</span>
+          <span>Database</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -62,6 +66,10 @@
         <div class="auv-mini-status">
           <span class="muted">Active Zone</span>
           <strong id="sidebarZone">--</strong>
+        </div>
+        <div class="auv-mini-status">
+          <span class="muted">SQLite Records</span>
+          <strong id="sidebarDbRows">--</strong>
         </div>
       </div>
     </aside>
@@ -450,6 +458,37 @@
               </div>
             </div>
             <div id="reportPreview" class="report-preview"></div>
+          </article>
+        </section>
+
+        <!-- VIEW 9: SQLITE DATABASE EXPLORER -->
+        <section class="view-section" id="view-database">
+          <div class="kpi-strip" id="databaseKpiStrip"></div>
+          <article class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>SQLite Database Explorer</h2>
+                <p class="panel-sub" id="dbPathLabel">Live persistence in Autonomous_Underwater_Marine_Doctor.db</p>
+              </div>
+              <div class="btn-group">
+                <select id="dbTableSelect" aria-label="Database Table">
+                  <option value="water_quality">water_quality</option>
+                  <option value="robot_status">robot_status</option>
+                  <option value="image_records">image_records</option>
+                  <option value="marine_detections">marine_detections</option>
+                  <option value="environmental_observations">environmental_observations</option>
+                  <option value="alerts">alerts</option>
+                  <option value="sensor_registry">sensor_registry</option>
+                </select>
+                <button id="btnDbRefresh" class="btn btn-small btn-secondary">Refresh Table</button>
+              </div>
+            </div>
+            <div class="incident-table-wrap tall">
+              <table class="incident-table">
+                <thead id="dbRecordsHead"></thead>
+                <tbody id="dbRecordsBody"></tbody>
+              </table>
+            </div>
           </article>
         </section>
 

@@ -15,6 +15,7 @@ import math
 import os
 import queue
 import random
+import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
@@ -26,6 +27,8 @@ from urllib.parse import parse_qs, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
+DEFAULT_DB_PATH = BASE_DIR / "database" / "Autonomous_Underwater_Marine_Doctor.db"
+SCHEMA_PATH = BASE_DIR / "database" / "Autonomous_Underwater_Marine_Doctor_schema.sql"
 
 MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -1218,10 +1221,468 @@ class ConservationReporter:
         return "\n".join(lines)
 
 
+DB_TABLES = {
+    "robot_status": "status_id",
+    "water_quality": "reading_id",
+    "image_records": "image_id",
+    "marine_detections": "detection_id",
+    "environmental_observations": "observation_id",
+    "alerts": "alert_id",
+    "sensor_registry": "sensor_id",
+}
+
+FALLBACK_SCHEMA_SQL = """
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS robot_status (
+    status_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    robot_name TEXT DEFAULT 'Marine Doctor',
+    operating_mode TEXT CHECK (operating_mode IN ('MANUAL','AUTONOMOUS','STANDBY','ERROR')),
+    latitude REAL,
+    longitude REAL,
+    depth_m REAL CHECK (depth_m IS NULL OR depth_m >= 0),
+    battery_percent REAL CHECK (battery_percent IS NULL OR (battery_percent >= 0 AND battery_percent <= 100)),
+    movement_status TEXT,
+    notes TEXT
+);
+CREATE TABLE IF NOT EXISTS water_quality (
+    reading_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    temperature_c REAL,
+    ph REAL CHECK (ph IS NULL OR (ph >= 0 AND ph <= 14)),
+    dissolved_oxygen_mg_l REAL,
+    turbidity_ntu REAL,
+    salinity_ppt REAL,
+    sensor_id TEXT,
+    location_label TEXT
+);
+CREATE TABLE IF NOT EXISTS image_records (
+    image_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    captured_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    file_path TEXT NOT NULL,
+    latitude REAL,
+    longitude REAL,
+    depth_m REAL,
+    camera_id TEXT,
+    image_notes TEXT
+);
+CREATE TABLE IF NOT EXISTS marine_detections (
+    detection_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    image_id INTEGER,
+    detected_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    object_class TEXT NOT NULL,
+    confidence REAL CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
+    health_status TEXT CHECK (health_status IS NULL OR health_status IN ('NORMAL','ABNORMAL','UNKNOWN')),
+    observation TEXT,
+    model_name TEXT,
+    FOREIGN KEY (image_id) REFERENCES image_records(image_id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS environmental_observations (
+    observation_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    image_id INTEGER,
+    observed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    observation_type TEXT NOT NULL CHECK (observation_type IN ('CORAL_DAMAGE','PLASTIC_POLLUTION','OTHER_ABNORMALITY')),
+    severity TEXT CHECK (severity IS NULL OR severity IN ('LOW','MEDIUM','HIGH','CRITICAL')),
+    confidence REAL CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
+    description TEXT,
+    latitude REAL,
+    longitude REAL,
+    FOREIGN KEY (image_id) REFERENCES image_records(image_id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS alerts (
+    alert_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    alert_type TEXT NOT NULL,
+    severity TEXT NOT NULL CHECK (severity IN ('INFO','WARNING','HIGH','CRITICAL')),
+    message TEXT NOT NULL,
+    related_table TEXT,
+    related_record_id INTEGER,
+    delivery_status TEXT DEFAULT 'PENDING' CHECK (delivery_status IN ('PENDING','SENT','FAILED','ACKNOWLEDGED')),
+    acknowledged_at TEXT
+);
+CREATE TABLE IF NOT EXISTS sensor_registry (
+    sensor_id TEXT PRIMARY KEY,
+    sensor_name TEXT NOT NULL,
+    measurement_type TEXT NOT NULL,
+    unit TEXT,
+    installation_location TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1))
+);
+CREATE INDEX IF NOT EXISTS idx_water_quality_recorded_at ON water_quality(recorded_at);
+CREATE INDEX IF NOT EXISTS idx_detections_detected_at ON marine_detections(detected_at);
+CREATE INDEX IF NOT EXISTS idx_observations_observed_at ON environmental_observations(observed_at);
+CREATE INDEX IF NOT EXISTS idx_alerts_created_at ON alerts(created_at);
+"""
+
+
+def _sqlite_timestamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _map_position_to_coords(pos: dict[str, Any] | None) -> tuple[float, float]:
+    x = float((pos or {}).get("x", 50.0))
+    y = float((pos or {}).get("y", 50.0))
+    lat = round(13.0827 + (y - 50.0) * 0.0005, 6)
+    lon = round(80.2707 + (x - 50.0) * 0.0005, 6)
+    return lat, lon
+
+
+def _map_severity_obs(sev: str) -> str:
+    s = str(sev or "").lower()
+    if s == "critical":
+        return "CRITICAL"
+    if s == "high":
+        return "HIGH"
+    if s == "warning":
+        return "MEDIUM"
+    return "LOW"
+
+
+def _map_severity_alert(sev: str) -> str:
+    s = str(sev or "").upper()
+    if s in ("INFO", "WARNING", "HIGH", "CRITICAL"):
+        return s
+    return "WARNING"
+
+
+class DatabaseRepository:
+    """Thread-safe SQLite persistence backed by Autonomous_Underwater_Marine_Doctor.db."""
+
+    def __init__(self, db_path: str | Path | None = None) -> None:
+        env_path = os.environ.get("MARINE_DB_PATH")
+        raw_path = db_path if db_path is not None else (env_path or DEFAULT_DB_PATH)
+        self.db_path = str(raw_path)
+        self.is_memory = self.db_path == ":memory:"
+        if not self.is_memory:
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._closed = False
+        self._alert_row_map: dict[str, int] = {}
+        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self._initialize()
+
+    def _initialize(self) -> None:
+        with self._lock:
+            self.conn.execute("PRAGMA foreign_keys = ON")
+            if not self.is_memory:
+                self.conn.execute("PRAGMA journal_mode = WAL")
+            schema_sql = (
+                SCHEMA_PATH.read_text(encoding="utf-8")
+                if SCHEMA_PATH.is_file()
+                else FALLBACK_SCHEMA_SQL
+            )
+            self.conn.executescript(schema_sql)
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO sensor_registry
+                    (sensor_id, sensor_name, measurement_type, unit, installation_location, is_active)
+                VALUES
+                    ('WQ-001', 'Water Quality Sensor (sample)', 'MULTI_PARAMETER', 'various', 'Underwater housing', 1)
+                """
+            )
+            self.conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self.conn.close()
+                self._closed = True
+
+    def record_tick(
+        self,
+        scenario: dict[str, Any],
+        robot_snap: dict[str, Any],
+        sensor_snap: dict[str, Any],
+        vision_snap: dict[str, Any],
+        new_alerts: list[dict[str, Any]],
+    ) -> None:
+        ts = _sqlite_timestamp()
+        lat, lon = _map_position_to_coords(robot_snap.get("position"))
+        zone_name = str((robot_snap.get("currentZone") or {}).get("name", "Unknown Zone"))
+        raw_mode = str(robot_snap.get("mode", "AUTONOMOUS"))
+        op_mode = "STANDBY" if (raw_mode == "HOLD" or robot_snap.get("paused")) else (
+            raw_mode if raw_mode in ("MANUAL", "AUTONOMOUS", "STANDBY", "ERROR") else "AUTONOMOUS"
+        )
+        move_status = (
+            "STATIONARY"
+            if (robot_snap.get("paused") or float(robot_snap.get("speedKnots", 0)) == 0)
+            else ("AVOIDING_OBSTACLE" if robot_snap.get("avoidanceActive") else "MOVING")
+        )
+        depth_m = max(0.0, float(robot_snap.get("depthM", 0.0)))
+        battery_pct = max(0.0, min(100.0, float(robot_snap.get("batteryPct", 0.0))))
+        water = sensor_snap.get("current") or {}
+
+        with self._lock:
+            cur = self.conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO robot_status
+                    (recorded_at, robot_name, operating_mode, latitude, longitude, depth_m, battery_percent, movement_status, notes)
+                VALUES (?, 'Marine Doctor', ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ts,
+                    op_mode,
+                    lat,
+                    lon,
+                    depth_m,
+                    battery_pct,
+                    move_status,
+                    f"Scenario={scenario.get('id', 'healthy')}; Zone={zone_name}; Mode={raw_mode}",
+                ),
+            )
+
+            cur.execute(
+                """
+                INSERT INTO water_quality
+                    (recorded_at, temperature_c, ph, dissolved_oxygen_mg_l, turbidity_ntu, salinity_ppt, sensor_id, location_label)
+                VALUES (?, ?, ?, ?, ?, ?, 'WQ-001', ?)
+                """,
+                (
+                    ts,
+                    water.get("temperature"),
+                    max(0.0, min(14.0, float(water.get("ph", 8.1)))),
+                    water.get("dissolvedOxygen"),
+                    water.get("turbidity"),
+                    34.5,
+                    zone_name,
+                ),
+            )
+            wq_id = cur.lastrowid
+
+            frame_id = vision_snap.get("frameId", 0)
+            cur.execute(
+                """
+                INSERT INTO image_records
+                    (captured_at, file_path, latitude, longitude, depth_m, camera_id, image_notes)
+                VALUES (?, ?, ?, ?, ?, 'CAM-01', ?)
+                """,
+                (
+                    ts,
+                    f"frames/patrol-frame-{frame_id}.jpg",
+                    lat,
+                    lon,
+                    depth_m,
+                    f"Autonomous patrol frame #{frame_id} in {zone_name} ({scenario.get('id', 'healthy')})",
+                ),
+            )
+            image_id = cur.lastrowid
+
+            last_obs_id: int | None = None
+            for det in vision_snap.get("detections", []):
+                cat = det.get("category")
+                sev = str(det.get("severity", "healthy"))
+                conf = clamp01(det.get("confidence", 0.0))
+                if cat == "organism":
+                    health = "NORMAL" if sev == "healthy" else "ABNORMAL"
+                    cur.execute(
+                        """
+                        INSERT INTO marine_detections
+                            (image_id, detected_at, object_class, confidence, health_status, observation, model_name)
+                        VALUES (?, ?, ?, ?, ?, ?, 'MarineDoctor-CV-v1')
+                        """,
+                        (
+                            image_id,
+                            ts,
+                            str(det.get("label", "fish")),
+                            conf,
+                            health,
+                            str(det.get("conditionLabel", "")),
+                        ),
+                    )
+                elif cat in ("coral", "pollution") and sev != "healthy":
+                    obs_type = "CORAL_DAMAGE" if cat == "coral" else "PLASTIC_POLLUTION"
+                    cur.execute(
+                        """
+                        INSERT INTO environmental_observations
+                            (image_id, observed_at, observation_type, severity, confidence, description, latitude, longitude)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            image_id,
+                            ts,
+                            obs_type,
+                            _map_severity_obs(sev),
+                            conf,
+                            f"{det.get('label', '')}: {det.get('conditionLabel', '')} ({zone_name})",
+                            lat,
+                            lon,
+                        ),
+                    )
+                    last_obs_id = cur.lastrowid
+
+            for alert in new_alerts:
+                cat = str(alert.get("category", "system"))
+                if cat in ("coral_reef", "pollution") and last_obs_id is not None:
+                    rel_table, rel_id = "environmental_observations", last_obs_id
+                else:
+                    rel_table, rel_id = "water_quality", wq_id
+                cur.execute(
+                    """
+                    INSERT INTO alerts
+                        (created_at, alert_type, severity, message, related_table, related_record_id, delivery_status, acknowledged_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'SENT', NULL)
+                    """,
+                    (
+                        ts,
+                        str(alert.get("ruleKey") or cat).upper(),
+                        _map_severity_alert(alert.get("severity", "WARNING")),
+                        f"{alert.get('title', '')}: {alert.get('message', '')}",
+                        rel_table,
+                        rel_id,
+                    ),
+                )
+                if alert.get("id") and cur.lastrowid is not None:
+                    self._alert_row_map[str(alert["id"])] = int(cur.lastrowid)
+
+            self.conn.commit()
+
+    def record_uploaded_image(
+        self,
+        payload: dict[str, Any],
+        analysis: dict[str, Any],
+        robot_snap: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        ts = _sqlite_timestamp()
+        lat, lon = _map_position_to_coords((robot_snap or {}).get("position"))
+        depth_m = max(0.0, float((robot_snap or {}).get("depthM", 0.0)))
+        file_name = str(payload.get("fileName") or analysis.get("fileName") or "uploaded-image.png")
+        safe_name = os.path.basename(file_name) or "uploaded-image.png"
+
+        with self._lock:
+            cur = self.conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO image_records
+                    (captured_at, file_path, latitude, longitude, depth_m, camera_id, image_notes)
+                VALUES (?, ?, ?, ?, ?, 'LAB-UPLOAD', ?)
+                """,
+                (
+                    ts,
+                    f"uploads/{safe_name}",
+                    lat,
+                    lon,
+                    depth_m,
+                    f"CV Lab scan ({analysis.get('resolution', 'unknown')}); visualHealthScore={analysis.get('visualHealthScore')}",
+                ),
+            )
+            image_id = cur.lastrowid
+
+            for finding in analysis.get("findings", []):
+                cat = str(finding.get("category", "ecosystem"))
+                sev = str(finding.get("severity", "healthy"))
+                conf = clamp01(finding.get("confidence", 0.0))
+                cond = str(finding.get("condition", ""))
+                evidence = str(finding.get("evidence", ""))
+                if cat in ("organism", "ecosystem"):
+                    cur.execute(
+                        """
+                        INSERT INTO marine_detections
+                            (image_id, detected_at, object_class, confidence, health_status, observation, model_name)
+                        VALUES (?, ?, ?, ?, ?, ?, 'VisionLab-PixelCV-v1')
+                        """,
+                        (
+                            image_id,
+                            ts,
+                            "marine_organism" if cat == "organism" else "reef_ecosystem",
+                            conf,
+                            "NORMAL" if sev == "healthy" else "ABNORMAL",
+                            f"{cond} — {evidence}",
+                        ),
+                    )
+                else:
+                    obs_type = (
+                        "CORAL_DAMAGE"
+                        if cat == "coral"
+                        else ("PLASTIC_POLLUTION" if cat == "pollution" else "OTHER_ABNORMALITY")
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO environmental_observations
+                            (image_id, observed_at, observation_type, severity, confidence, description, latitude, longitude)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            image_id,
+                            ts,
+                            obs_type,
+                            _map_severity_obs(sev),
+                            conf,
+                            f"{cond} — {evidence}",
+                            lat,
+                            lon,
+                        ),
+                    )
+            self.conn.commit()
+        return {"imageId": image_id}
+
+    def acknowledge_alert(self, alert_id: str, acknowledged_at: str) -> None:
+        with self._lock:
+            row_id = self._alert_row_map.get(alert_id)
+            if row_id is not None:
+                self.conn.execute(
+                    "UPDATE alerts SET delivery_status = 'ACKNOWLEDGED', acknowledged_at = ? WHERE alert_id = ?",
+                    (acknowledged_at, row_id),
+                )
+                self.conn.commit()
+
+    def acknowledge_all_alerts(self, acknowledged_at: str) -> None:
+        with self._lock:
+            self.conn.execute(
+                "UPDATE alerts SET delivery_status = 'ACKNOWLEDGED', acknowledged_at = ? WHERE delivery_status != 'ACKNOWLEDGED'",
+                (acknowledged_at,),
+            )
+            self.conn.commit()
+
+    def get_summary(self) -> dict[str, Any]:
+        with self._lock:
+            counts: dict[str, int] = {}
+            for tbl in DB_TABLES:
+                counts[tbl] = int(self.conn.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0])
+            sensors = [
+                dict(r)
+                for r in self.conn.execute(
+                    "SELECT sensor_id, sensor_name, measurement_type, unit, installation_location, is_active FROM sensor_registry ORDER BY sensor_id"
+                ).fetchall()
+            ]
+        return {
+            "connected": True,
+            "engine": "sqlite3",
+            "path": self.db_path,
+            "tables": counts,
+            "totalRows": sum(counts.values()),
+            "sensors": sensors,
+        }
+
+    def get_records(self, table_name: str, limit: int = 25) -> dict[str, Any]:
+        if table_name not in DB_TABLES:
+            raise ValueError(f"Unsupported database table: {table_name}")
+        safe_limit = max(1, min(200, int(limit)))
+        order_col = DB_TABLES[table_name]
+        with self._lock:
+            total = int(self.conn.execute(f'SELECT COUNT(*) FROM "{table_name}"').fetchone()[0])
+            rows = [
+                dict(r)
+                for r in self.conn.execute(
+                    f'SELECT * FROM "{table_name}" ORDER BY "{order_col}" DESC LIMIT ?',
+                    (safe_limit,),
+                ).fetchall()
+            ]
+        return {
+            "table": table_name,
+            "orderBy": order_col,
+            "limit": safe_limit,
+            "totalRows": total,
+            "rows": rows,
+        }
+
+
 class SimulationService:
-    def __init__(self, tick_interval_sec: float = 1.5) -> None:
+    def __init__(self, tick_interval_sec: float = 1.5, db_path: str | Path | None = None) -> None:
         self.tick_interval_sec = tick_interval_sec
         self.lock = threading.Lock()
+        self.db = DatabaseRepository(db_path=db_path)
         self.robot = RobotNavigator()
         self.sensors = SensorMonitor()
         self.vision = VisionAnalyzer()
@@ -1232,6 +1693,7 @@ class SimulationService:
         self.subscribers: set[queue.Queue[str]] = set()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._persisted_alert_ids: set[str] = set()
         self.latest_state = self.tick()
 
     def start(self) -> None:
@@ -1247,6 +1709,7 @@ class SimulationService:
 
     def stop(self) -> None:
         self._stop_event.set()
+        self.db.close()
 
     def tick(self) -> dict[str, Any]:
         with self.lock:
@@ -1259,6 +1722,14 @@ class SimulationService:
             alert_snap = self.alerts.evaluate(
                 sensor_snap, vision_snap, ai_analysis, robot_snap
             )
+            new_alerts = [
+                a for a in self.alerts.alerts if a["id"] not in self._persisted_alert_ids
+            ]
+            for a in new_alerts:
+                self._persisted_alert_ids.add(a["id"])
+
+            self.db.record_tick(self.scenario, robot_snap, sensor_snap, vision_snap, new_alerts)
+            db_summary = self.db.get_summary()
 
             self.latest_state = {
                 "timestamp": utc_iso(),
@@ -1276,6 +1747,7 @@ class SimulationService:
                 "vision": vision_snap,
                 "aiAnalysis": ai_analysis,
                 "alerts": alert_snap,
+                "database": db_summary,
             }
             payload = json.dumps(self.latest_state)
             subs = list(self.subscribers)
@@ -1324,6 +1796,7 @@ class SimulationService:
                 self.sensors.reset()
                 self.vision.reset()
                 self.alerts.reset()
+                self._persisted_alert_ids.clear()
                 self.scenario = SCENARIOS["healthy"]
             else:
                 raise ValueError(f"Unsupported control action: {action}")
@@ -1333,13 +1806,19 @@ class SimulationService:
         with self.lock:
             if alert_id == "ALL":
                 count = self.alerts.acknowledge_all()
+                self.db.acknowledge_all_alerts(_sqlite_timestamp())
                 result: dict[str, Any] = {"acknowledgedCount": count}
             else:
                 found = self.alerts.acknowledge(alert_id)
                 if not found:
                     return None
+                self.db.acknowledge_alert(alert_id, _sqlite_timestamp())
                 result = found
-            self.latest_state = {**self.latest_state, "alerts": self.alerts.get_snapshot()}
+            self.latest_state = {
+                **self.latest_state,
+                "alerts": self.alerts.get_snapshot(),
+                "database": self.db.get_summary(),
+            }
             payload = json.dumps(self.latest_state)
             subs = list(self.subscribers)
 
@@ -1351,7 +1830,19 @@ class SimulationService:
         return result
 
     def analyze_uploaded_image(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self.vision.analyze_uploaded_image(payload)
+        analysis = self.vision.analyze_uploaded_image(payload)
+        with self.lock:
+            robot_snap = self.latest_state.get("robot") if hasattr(self, "latest_state") else None
+            persisted = self.db.record_uploaded_image(payload or {}, analysis, robot_snap)
+            analysis["databaseImageId"] = persisted["imageId"]
+            self.latest_state = {**self.latest_state, "database": self.db.get_summary()}
+        return analysis
+
+    def get_database_summary(self) -> dict[str, Any]:
+        return self.db.get_summary()
+
+    def get_database_records(self, table_name: str, limit: int = 25) -> dict[str, Any]:
+        return self.db.get_records(table_name, limit)
 
     def generate_report(self, fmt: str = "json") -> tuple[str, str, str]:
         with self.lock:
@@ -1417,7 +1908,28 @@ def make_handler(sim: SimulationService):
             pathname = parsed.path
 
             if pathname == "/api/health":
-                self._send_json(200, {"status": "ok", "service": "autonomous-underwater-marine-doctor"})
+                self._send_json(
+                    200,
+                    {
+                        "status": "ok",
+                        "service": "autonomous-underwater-marine-doctor",
+                        "database": sim.get_database_summary(),
+                    },
+                )
+                return
+
+            if pathname == "/api/database/summary":
+                self._send_json(200, sim.get_database_summary())
+                return
+
+            if pathname == "/api/database/records":
+                qs = parse_qs(parsed.query)
+                table_name = (qs.get("table") or ["water_quality"])[0]
+                limit_raw = (qs.get("limit") or ["25"])[0]
+                try:
+                    self._send_json(200, sim.get_database_records(table_name, int(limit_raw)))
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
                 return
 
             if pathname == "/api/state":

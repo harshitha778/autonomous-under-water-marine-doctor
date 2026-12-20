@@ -79,7 +79,21 @@ export function createAppServer(simulation = new SimulationService()) {
 
     try {
       if (req.method === 'GET' && pathname === '/api/health') {
-        return sendJson(res, 200, { status: 'ok', service: 'autonomous-underwater-marine-doctor' });
+        return sendJson(res, 200, {
+          status: 'ok',
+          service: 'autonomous-underwater-marine-doctor',
+          database: simulation.getDatabaseSummary(),
+        });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/database/summary') {
+        return sendJson(res, 200, simulation.getDatabaseSummary());
+      }
+
+      if (req.method === 'GET' && pathname === '/api/database/records') {
+        const tableName = url.searchParams.get('table') || 'water_quality';
+        const limit = Number(url.searchParams.get('limit') || 25);
+        return sendJson(res, 200, simulation.getDatabaseRecords(tableName, limit));
       }
 
       if (req.method === 'GET' && pathname === '/api/state') {

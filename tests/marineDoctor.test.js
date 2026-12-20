@@ -7,6 +7,7 @@ import { AIEngine } from '../src/aiEngine.js';
 import { AlertEngine } from '../src/alertEngine.js';
 import { SCENARIOS } from '../src/config.js';
 import { SimulationService } from '../src/simulationService.js';
+import { DatabaseRepository } from '../src/database.js';
 import { createAppServer } from '../server.js';
 
 test('RobotNavigator moves autonomously along patrol waypoints and handles pause/resume/return', () => {
@@ -146,7 +147,7 @@ test('AIEngine and AlertEngine correlate thermal bleaching and trigger acknowled
 });
 
 test('HTTP server serves dashboard, state, scenario switch, image analysis, and conservation reports', async (t) => {
-  const sim = new SimulationService({ tickIntervalMs: 5000 });
+  const sim = new SimulationService({ tickIntervalMs: 5000, dbPath: ':memory:' });
   const { server } = createAppServer(sim);
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -177,9 +178,27 @@ test('HTTP server serves dashboard, state, scenario switch, image analysis, and 
     'Water Quality',
     'Alerts &amp; Notifications',
     'Reports',
+    'Database',
   ]) {
     assert.ok(html.includes(label), `Expected sidebar menu item: ${label}`);
   }
+
+  const dbSummaryRes = await fetch(`${baseUrl}/api/database/summary`);
+  assert.equal(dbSummaryRes.status, 200);
+  const dbSummary = await dbSummaryRes.json();
+  assert.equal(dbSummary.connected, true);
+  assert.ok(dbSummary.tables.water_quality >= 1);
+  assert.ok(dbSummary.tables.robot_status >= 1);
+  assert.ok(dbSummary.tables.image_records >= 1);
+
+  const dbRecordsRes = await fetch(`${baseUrl}/api/database/records?table=water_quality&limit=5`);
+  assert.equal(dbRecordsRes.status, 200);
+  const dbRecords = await dbRecordsRes.json();
+  assert.equal(dbRecords.table, 'water_quality');
+  assert.ok(dbRecords.rows.length >= 1);
+
+  const invalidTableRes = await fetch(`${baseUrl}/api/database/records?table=users`);
+  assert.equal(invalidTableRes.status, 400);
 
   const scenarioRes = await fetch(`${baseUrl}/api/scenario`, {
     method: 'POST',
@@ -195,4 +214,50 @@ test('HTTP server serves dashboard, state, scenario switch, image analysis, and 
   const mdText = await mdReportRes.text();
   assert.match(mdText, /Conservation Assessment Report/);
   assert.match(mdText, /Water Quality Telemetry/);
+});
+
+test('DatabaseRepository persists telemetry, vision detections, uploaded images, and alert acknowledgments', () => {
+  const sim = new SimulationService({ tickIntervalMs: 5000, dbPath: ':memory:' });
+  try {
+    sim.setScenario('bleaching');
+    const summaryBefore = sim.getDatabaseSummary();
+    assert.ok(summaryBefore.tables.robot_status >= 2);
+    assert.ok(summaryBefore.tables.water_quality >= 2);
+    assert.ok(summaryBefore.tables.marine_detections >= 2);
+
+    const analysis = sim.analyzeUploadedImage({
+      fileName: 'coral-test.png',
+      width: 320,
+      height: 220,
+      metrics: {
+        bleachingRatio: 0.4,
+        lesionRedRatio: 0.06,
+        plasticEdgeRatio: 0.08,
+        turbidityIndex: 0.2,
+        greenCastRatio: 0.1,
+      },
+    });
+    assert.ok(analysis.databaseImageId >= 1);
+
+    const obsRecords = sim.getDatabaseRecords('environmental_observations', 10);
+    assert.ok(obsRecords.rows.some((r) => r.observation_type === 'CORAL_DAMAGE'));
+    assert.ok(obsRecords.rows.some((r) => r.observation_type === 'PLASTIC_POLLUTION'));
+
+    const state = sim.getState();
+    if (state.alerts.alerts.length > 0) {
+      const targetId = state.alerts.alerts[0].id;
+      sim.acknowledgeAlert(targetId);
+      const alertRows = sim.getDatabaseRecords('alerts', 10).rows;
+      assert.ok(alertRows.some((r) => r.delivery_status === 'ACKNOWLEDGED'));
+    }
+  } finally {
+    sim.stop();
+  }
+
+  const repo = new DatabaseRepository(':memory:');
+  try {
+    assert.throws(() => repo.getRecords('non_existent_table'), /Unsupported database table/);
+  } finally {
+    repo.close();
+  }
 });

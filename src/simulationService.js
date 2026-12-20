@@ -5,13 +5,15 @@ import { VisionAnalyzer } from './visionAnalyzer.js';
 import { AIEngine } from './aiEngine.js';
 import { AlertEngine } from './alertEngine.js';
 import { ConservationReporter } from './conservationReporter.js';
+import { DatabaseRepository, sqliteTimestamp } from './database.js';
 
 /**
  * Central orchestrator for the Autonomous Underwater Marine Doctor system.
  */
 export class SimulationService {
-  constructor({ tickIntervalMs = 1500 } = {}) {
+  constructor({ tickIntervalMs = 1500, dbPath } = {}) {
     this.tickIntervalMs = tickIntervalMs;
+    this.db = new DatabaseRepository(dbPath);
     this.robot = new RobotNavigator();
     this.sensors = new SensorMonitor();
     this.vision = new VisionAnalyzer();
@@ -22,6 +24,7 @@ export class SimulationService {
     this.scenario = SCENARIOS.healthy;
     this.subscribers = new Set();
     this.timer = null;
+    this.persistedAlertIds = new Set();
 
     // Seed initial state immediately so first API request is complete
     this.latestState = this.tick();
@@ -39,6 +42,7 @@ export class SimulationService {
       clearInterval(this.timer);
       this.timer = null;
     }
+    this.db.close();
   }
 
   tick(overrideSensorReading = null) {
@@ -61,6 +65,14 @@ export class SimulationService {
       robotSnapshot
     );
 
+    const newAlerts = this.alerts.alerts.filter((a) => !this.persistedAlertIds.has(a.id));
+    for (const a of newAlerts) {
+      this.persistedAlertIds.add(a.id);
+    }
+
+    this.db.recordTick(this.scenario, robotSnapshot, sensorSnapshot, visionSnapshot, newAlerts);
+    const dbSummary = this.db.getSummary();
+
     this.latestState = {
       timestamp: new Date().toISOString(),
       scenario: {
@@ -78,6 +90,7 @@ export class SimulationService {
       vision: visionSnapshot,
       aiAnalysis,
       alerts: alertSnapshot,
+      database: dbSummary,
     };
 
     for (const listener of this.subscribers) {
@@ -128,6 +141,7 @@ export class SimulationService {
         this.sensors.reset();
         this.vision.reset();
         this.alerts.reset();
+        this.persistedAlertIds.clear();
         this.scenario = SCENARIOS.healthy;
         break;
       default:
@@ -139,9 +153,11 @@ export class SimulationService {
   acknowledgeAlert(alertId) {
     if (alertId === 'ALL') {
       const count = this.alerts.acknowledgeAll();
+      this.db.acknowledgeAllAlerts(sqliteTimestamp());
       this.latestState = {
         ...this.latestState,
         alerts: this.alerts.getSnapshot(),
+        database: this.db.getSummary(),
       };
       this.broadcastCurrent();
       return { acknowledgedCount: count };
@@ -150,16 +166,33 @@ export class SimulationService {
     if (!updated) {
       return null;
     }
+    this.db.acknowledgeAlert(alertId, sqliteTimestamp());
     this.latestState = {
       ...this.latestState,
       alerts: this.alerts.getSnapshot(),
+      database: this.db.getSummary(),
     };
     this.broadcastCurrent();
     return updated;
   }
 
   analyzeUploadedImage(payload) {
-    return this.vision.analyzeUploadedImage(payload);
+    const analysis = this.vision.analyzeUploadedImage(payload);
+    const persisted = this.db.recordUploadedImage(payload, analysis, this.latestState?.robot);
+    analysis.databaseImageId = persisted.imageId;
+    this.latestState = {
+      ...this.latestState,
+      database: this.db.getSummary(),
+    };
+    return analysis;
+  }
+
+  getDatabaseSummary() {
+    return this.db.getSummary();
+  }
+
+  getDatabaseRecords(tableName, limit = 25) {
+    return this.db.getRecords(tableName, limit);
   }
 
   generateReport(format = 'json') {

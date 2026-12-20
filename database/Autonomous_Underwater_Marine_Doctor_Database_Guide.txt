@@ -1,0 +1,40 @@
+AUTONOMOUS UNDERWATER MARINE DOCTOR — DATABASE GUIDE
+
+Included files
+1. Autonomous_Underwater_Marine_Doctor.db
+   SQLite database ready to open in DB Browser for SQLite or use from Python.
+2. Autonomous_Underwater_Marine_Doctor_schema.sql
+   SQL schema for creating the tables in another database.
+
+Main tables
+- robot_status: robot mode, location, depth, battery and movement state.
+- water_quality: temperature, pH, dissolved oxygen, turbidity and salinity readings.
+- image_records: captured underwater image file paths and capture metadata.
+- marine_detections: AI-detected marine objects, confidence and health status.
+- environmental_observations: coral damage, plastic pollution and other abnormalities.
+- alerts: warning/notification history and delivery status.
+- sensor_registry: installed sensor details.
+
+Important
+The database contains demonstration/sample rows only. They are not real sensor readings
+or verified AI predictions. Replace them with data from your ESP32/robot, sensors and
+YOLO/OpenCV pipeline. Image files themselves are stored in your project folder; the
+database stores their file paths.
+
+Quick Python connection
+    import sqlite3
+    conn = sqlite3.connect("Autonomous_Underwater_Marine_Doctor.db")
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM water_quality ORDER BY recorded_at DESC")
+    print(cursor.fetchall())
+    conn.close()
+
+Recommended setup
+1. Put the .db file in your project backend/database folder.
+2. Install DB Browser for SQLite if you want to view tables graphically.
+3. Update file_path with the actual image path when saving camera images.
+4. Insert real sensor readings and model detections from your application.
+5. Add application-side alert rules for unsafe water readings or high-severity detections.
+
+This is a starter database design for the project, not a production-certified marine
+monitoring database. Validate sensor units, calibration and thresholds before field use.

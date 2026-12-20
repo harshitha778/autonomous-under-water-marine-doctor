@@ -31,6 +31,10 @@ const VIEW_META = {
     title: 'Conservation Reports',
     subtitle: 'Structured ecological health assessments ready for export (.md / .json)',
   },
+  database: {
+    title: 'SQLite Database Storage',
+    subtitle: 'Live telemetry, image metadata, CV detections, observations & alerts persisted to SQLite',
+  },
 };
 
 const stateRef = {
@@ -52,6 +56,7 @@ const els = {
   sidebarAlertBadge: document.getElementById('sidebarAlertBadge'),
   sidebarAuvStatus: document.getElementById('sidebarAuvStatus'),
   sidebarZone: document.getElementById('sidebarZone'),
+  sidebarDbRows: document.getElementById('sidebarDbRows'),
   btnToggleSidebar: document.getElementById('btnToggleSidebar'),
   pageTitle: document.getElementById('pageTitle'),
   pageSubtitle: document.getElementById('pageSubtitle'),
@@ -130,6 +135,13 @@ const els = {
   btnReportMd: document.getElementById('btnReportMd'),
   btnReportJson: document.getElementById('btnReportJson'),
   reportPreview: document.getElementById('reportPreview'),
+
+  databaseKpiStrip: document.getElementById('databaseKpiStrip'),
+  dbPathLabel: document.getElementById('dbPathLabel'),
+  dbTableSelect: document.getElementById('dbTableSelect'),
+  btnDbRefresh: document.getElementById('btnDbRefresh'),
+  dbRecordsHead: document.getElementById('dbRecordsHead'),
+  dbRecordsBody: document.getElementById('dbRecordsBody'),
 };
 
 function severityBadgeClass(sev) {
@@ -297,6 +309,9 @@ function renderSharedChrome(data) {
   els.sidebarAlertBadge.textContent = `${data.alerts.activeCount}`;
   els.sidebarAuvStatus.textContent = data.robot.paused ? 'PAUSED' : data.robot.mode;
   els.sidebarZone.textContent = data.robot.currentZone.name;
+  if (els.sidebarDbRows && data.database) {
+    els.sidebarDbRows.textContent = `${data.database.totalRows} rows`;
+  }
 }
 
 function renderActiveSubView(data) {
@@ -324,6 +339,9 @@ function renderActiveSubView(data) {
       break;
     case 'reports':
       renderReportsView(data);
+      break;
+    case 'database':
+      renderDatabaseView(data);
       break;
   }
 }
@@ -709,6 +727,53 @@ function renderReportsView(data) {
       </ul>
     </div>
   `;
+}
+
+function renderDatabaseView(data) {
+  const db = data.database;
+  if (!db) {
+    els.databaseKpiStrip.innerHTML = '<div class="muted">Database telemetry unavailable.</div>';
+    return;
+  }
+  const tables = db.tables || {};
+  els.dbPathLabel.textContent = `Engine: ${db.engine} · File: ${db.path}`;
+  els.databaseKpiStrip.innerHTML = `
+    <article class="kpi-card"><span class="kpi-label">Total Persisted Rows</span><div class="kpi-value-row"><strong>${db.totalRows}</strong><span class="badge badge-optimal">CONNECTED</span></div><span class="kpi-sub">Across 7 SQLite tables</span></article>
+    <article class="kpi-card"><span class="kpi-label">water_quality</span><div class="kpi-value-row"><strong>${tables.water_quality ?? 0}</strong></div><span class="kpi-sub">Sensor telemetry logs</span></article>
+    <article class="kpi-card"><span class="kpi-label">robot_status</span><div class="kpi-value-row"><strong>${tables.robot_status ?? 0}</strong></div><span class="kpi-sub">AUV navigation states</span></article>
+    <article class="kpi-card"><span class="kpi-label">marine_detections</span><div class="kpi-value-row"><strong>${tables.marine_detections ?? 0}</strong></div><span class="kpi-sub">Organism CV detections</span></article>
+    <article class="kpi-card"><span class="kpi-label">env_observations &amp; alerts</span><div class="kpi-value-row"><strong>${(tables.environmental_observations ?? 0) + (tables.alerts ?? 0)}</strong></div><span class="kpi-sub">${tables.environmental_observations ?? 0} obs · ${tables.alerts ?? 0} alerts</span></article>
+  `;
+  if (!stateRef.dbLoading) {
+    loadDatabaseTable(els.dbTableSelect.value);
+  }
+}
+
+async function loadDatabaseTable(tableName) {
+  stateRef.dbLoading = true;
+  try {
+    const res = await fetch(`/api/database/records?table=${encodeURIComponent(tableName)}&limit=20`);
+    if (!res.ok) return;
+    const payload = await res.json();
+    const rows = payload.rows || [];
+    if (!rows.length) {
+      els.dbRecordsHead.innerHTML = '';
+      els.dbRecordsBody.innerHTML = '<tr><td class="muted">No records in this table yet.</td></tr>';
+      return;
+    }
+    const cols = Object.keys(rows[0]);
+    els.dbRecordsHead.innerHTML = `<tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join('')}</tr>`;
+    els.dbRecordsBody.innerHTML = rows
+      .map(
+        (r) =>
+          `<tr>${cols
+            .map((c) => `<td>${escapeHtml(r[c] === null || r[c] === undefined ? 'NULL' : String(r[c]))}</td>`)
+            .join('')}</tr>`
+      )
+      .join('');
+  } finally {
+    stateRef.dbLoading = false;
+  }
 }
 
 function countByKey(items, keyFn) {
@@ -1203,6 +1268,14 @@ els.btnReportJson.addEventListener('click', () => {
 
 els.btnReportRefresh.addEventListener('click', () => {
   if (stateRef.current) renderReportsView(stateRef.current);
+});
+
+els.dbTableSelect.addEventListener('change', () => {
+  loadDatabaseTable(els.dbTableSelect.value);
+});
+
+els.btnDbRefresh.addEventListener('click', () => {
+  loadDatabaseTable(els.dbTableSelect.value);
 });
 
 els.btnAckAll.addEventListener('click', () => {
